@@ -445,6 +445,23 @@ class FabricCanvas(Element, component='fabric_canvas.js', dependencies=['lib/nic
         self._selected = []
         self.run_method('discard_selection')
 
+    def select_object(self, obj_or_id: FabricObject | str) -> None:
+        """Select one object from Python — the mirror of :meth:`discard_selection`.
+
+        Fabric's ``setActiveObject`` does NOT emit ``selection:created``, so the
+        browser never reports back what we just asked for; the local registry is
+        updated here instead of waiting for an event that will not arrive. Any
+        ``on_selection`` handler therefore does not fire for a programmatic
+        select, which is usually what a caller wants — it already knows.
+
+        Raises ``KeyError`` for an unknown id, matching ``remove_object``: a
+        Python caller naming an object that does not exist is a bug in that
+        caller, not input to be swallowed.
+        """
+        id_ = self._known_id(obj_or_id)
+        self._selected = [id_]
+        self.run_method('select_object', id_)
+
     async def initialized(self) -> None:
         """Wait until the browser-side canvas exists (never resolves in user-fixture tests)."""
         await self.client.connected()

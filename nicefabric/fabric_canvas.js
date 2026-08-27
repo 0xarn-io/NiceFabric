@@ -202,6 +202,18 @@ export default {
         this.canvas.requestRenderAll();
       });
     },
+    select_object(id) {
+      // Enqueued like every other op so a select issued right after an add
+      // cannot run before the object exists. Fabric does not emit
+      // selection:created for a programmatic setActiveObject, so Python keeps
+      // its own registry in step rather than waiting for an event.
+      return this._enqueue(() => {
+        const o = this.find(id);
+        if (!o) return;
+        this.canvas.setActiveObject(o);
+        this.canvas.requestRenderAll();
+      });
+    },
     set_draw_mode(on, opts) {
       return this._enqueue(() => {
         this.canvas.isDrawingMode = on;
