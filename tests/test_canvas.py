@@ -343,6 +343,45 @@ async def test_discard_selection_clears_local_state(user: User, canvas_page: Cal
     assert not c.get_selected()
 
 
+async def test_select_object_sets_local_state(user: User,
+                                             canvas_page: Callable[[], FabricCanvas]) -> None:
+    """The mirror of discard_selection: the server can now SET a selection.
+
+    Fabric's `setActiveObject` does not emit `selection:created`, so the
+    browser will not tell us what we just did — the server-side registry is
+    updated here rather than waiting for an event that never arrives.
+    """
+    await user.open('/')
+    c = canvas_page()
+    a, b = c.add_rect(), c.add_rect()
+    c.select_object(a)
+    assert [o.id for o in c.get_selected()] == [a.id]
+    c.select_object(b.id)  # by id as well as by handle
+    assert [o.id for o in c.get_selected()] == [b.id]
+
+
+async def test_select_object_rejects_an_unknown_id(user: User,
+                                                   canvas_page: Callable[[], FabricCanvas]) -> None:
+    """A Python caller naming an object that does not exist is a bug in that
+    caller, and is raised — the same contract as remove_object."""
+    await user.open('/')
+    c = canvas_page()
+    with pytest.raises(KeyError):
+        c.select_object('no-such-object')
+
+
+async def test_select_object_survives_the_object_being_removed(
+        user: User, canvas_page: Callable[[], FabricCanvas]) -> None:
+    """Selecting then deleting must not leave a selection naming a dead object,
+    or `get_selected()` would hand out a handle whose props raise."""
+    await user.open('/')
+    c = canvas_page()
+    a = c.add_rect()
+    c.select_object(a)
+    c.remove_object(a)
+    assert c.get_selected() == []
+
+
 async def test_ctor_kwargs_wire_user_handlers(user: User) -> None:
     """Every on_* ctor kwarg registers as a real event listener alongside the internal handler."""
     from nicegui.helpers import event_type_to_camel_case

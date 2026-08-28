@@ -53,6 +53,18 @@ PROBE_PORT = 8611
 IMAGE_PORT = 8613
 DEMO_URL = f'http://localhost:{DEMO_PORT}'
 PROBE_URL = f'http://localhost:{PROBE_PORT}'
+
+#: A pre-installed Chromium to launch instead of one Playwright downloaded.
+#: Environments that ship a browser (PLAYWRIGHT_BROWSERS_PATH, no network for
+#: `playwright install`) pin a build that need not match this Playwright's
+#: expected revision, and the version check refuses to launch on a mismatch —
+#: naming the binary skips that check. Unset, Playwright picks its own.
+CHROMIUM = os.environ.get('NICEFABRIC_CHROMIUM') or (
+    '/opt/pw-browsers/chromium' if os.path.exists('/opt/pw-browsers/chromium') else None)
+
+
+def _launch_chromium(p):
+    return p.chromium.launch(executable_path=CHROMIUM) if CHROMIUM else p.chromium.launch()
 IMAGE_URL = f'http://127.0.0.1:{IMAGE_PORT}/probe.png'   # 127.0.0.1 != localhost -> cross-origin
 
 # 1x1 red PNG, scaled up on the canvas; only its origin matters.
@@ -128,6 +140,24 @@ def _probe_pages() -> None:
         canvas.add_rect(left=500, top=100, width=50, height=50, fill='green')  # deselect by proxy
         selection = ui.label('sel').classes('selection')
         pointer = ui.label('down').classes('pointer')
+        dump = ui.label('-').classes('registry-dump')
+        ui.timer(0.2, lambda: dump.set_text(canvas.to_json()))
+
+    @ui.page('/prog-select')
+    def prog_select() -> None:
+        """Two rects and a button that selects one FROM PYTHON.
+
+        `select_object` is only half-testable in-process: the Python registry
+        is easy to assert, but whether Fabric actually made the object active
+        in the browser is not. Keyboard delete is the observable — the JS
+        handler sends `getActiveObjects()` back on Delete, so an object that
+        vanishes is one Fabric genuinely considered selected.
+        """
+        canvas = FabricCanvas(width=600, height=400, background='#ffffff',
+                              keyboard_delete=True)
+        red = canvas.add_rect(left=100, top=100, width=50, height=50, fill='red')
+        canvas.add_rect(left=300, top=100, width=50, height=50, fill='blue')
+        ui.button('select red', on_click=lambda: canvas.select_object(red)).classes('pick')
         dump = ui.label('-').classes('registry-dump')
         ui.timer(0.2, lambda: dump.set_text(canvas.to_json()))
 
@@ -856,6 +886,39 @@ def check_svg_import_flattens_and_survives_roundtrip(probe: Probe) -> None:
     assert probe.text_of('.errors') == 'none', 'a revived shape errored in the browser'
 
 
+def check_programmatic_select_really_selects_in_the_browser(probe: Probe) -> None:
+    """`select_object` makes Fabric consider the object active, not just Python.
+
+    Proven behaviourally rather than by reaching into Fabric internals: with
+    the object active, a Delete keypress sends its id back and it leaves the
+    registry. Nothing is removed if `setActiveObject` did not take, so the
+    assertion cannot pass on a no-op implementation.
+    """
+    probe.open(f'{PROBE_URL}/prog-select')
+    # The dump starts as '-' and is filled by a 0.2s timer, so the first read
+    # has to wait for it rather than race it into a JSON error.
+    wait_until(lambda: _fills(probe) == {'red', 'blue'}, 'both rects in the registry')
+
+    probe.page.locator('.pick').click()
+    # Focused, never clicked: the keydown listener lives on upperCanvasEl
+    # (tabIndex 0) so the canvas must have focus, and a click anywhere on it
+    # would clear the very selection under test.
+    probe.page.locator('canvas.upper-canvas').focus()
+    probe.page.keyboard.press('Delete')
+
+    wait_until(lambda: _fills(probe) == {'blue'},
+               'the programmatically selected rect to be deleted',
+               diagnose=lambda: _fills(probe))
+
+
+def _fills(probe: Probe) -> set[str]:
+    """Fills in the registry, or an empty set while the dump is still '-'."""
+    try:
+        return {o['fill'] for o in probe.registry()}
+    except json.JSONDecodeError:
+        return set()
+
+
 CHECKS: list[Callable[[Probe], None]] = [
     check_demo_mounts_and_adds_shapes,
     check_demo_free_draw_reaches_python,
@@ -867,6 +930,7 @@ CHECKS: list[Callable[[Probe], None]] = [
     check_export_success_path,
     check_export_failure_path,
     check_svg_import_flattens_and_survives_roundtrip,
+    check_programmatic_select_really_selects_in_the_browser,
 ]
 
 
@@ -882,7 +946,7 @@ def servers() -> Iterator[None]:
 @pytest.fixture(scope='module')
 def browser() -> Iterator[Browser]:
     with sync_playwright() as p:
-        chromium = p.chromium.launch()
+        chromium = _launch_chromium(p)
         yield chromium
         chromium.close()
 
@@ -910,7 +974,7 @@ def main(names: list[str] | None = None) -> int:
     failures: list[str] = []
     started = time.monotonic()
     with running_servers(), sync_playwright() as p:
-        chromium = p.chromium.launch()
+        chromium = _launch_chromium(p)
         for check in checks:
             page = chromium.new_page()
             t0 = time.monotonic()
